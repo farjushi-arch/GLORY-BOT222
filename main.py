@@ -147,7 +147,7 @@ def start_tunnel(port, timeout=60):
 # ---- Settings written directly in this file (optional) ----------------------------------------
 # Fill these in if you do not want to use .env or hosting variables. Anything set in the real
 # environment or in .env takes priority over the values here. Leave "" to skip a value.
-TELEGRAM_BOT_TOKEN = "8996708748:AAHP5ae7wKij25MXZ2-agsFD6YwsjBSK9gA"   # from @BotFather, format 123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TELEGRAM_BOT_TOKEN = ""   # from @BotFather, format 123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 WEBAPP_URL = ""           # leave "" to get an automatic https URL (printed at start); or your own https domain
 TELEGRAM_CONTACT_URL = "https://t.me/Sakin6ix9ine"   # "Buy credits / Chat" buttons
 # -------------------------------------------------------------------------------------------------
