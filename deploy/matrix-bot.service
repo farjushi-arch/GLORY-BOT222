@@ -1,0 +1,22 @@
+# VPS without docker:
+#   sudo cp deploy/matrix-bot.service /etc/systemd/system/
+#   edit User= and the paths, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now matrix-bot
+#   journalctl -u matrix-bot -f
+[Unit]
+Description=MATRIX GLORY BOT (Telegram Mini App + web panel)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/matrix-bot
+EnvironmentFile=/opt/matrix-bot/.env
+Environment=MATRIX_HOME=/opt/matrix-bot/data
+ExecStart=/opt/matrix-bot/venv/bin/python main.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
