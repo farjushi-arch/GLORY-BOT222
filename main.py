@@ -2,10 +2,17 @@
 # -*- coding: utf-8 -*-
 """MATRIX GLORY BOT - OWNER SAKIN | Telegram Mini App bot + web panel.  Entry point: python main.py"""
 import asyncio
+import atexit
 import importlib
 import os
+import platform
 import re
+import shutil
+import stat
+import subprocess
 import sys
+import time
+import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -79,11 +86,69 @@ def _opt(argv, name):
     return None
 
 
+TUNNEL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+URL_VARS = ("WEBAPP_URL", "PUBLIC_URL", "RENDER_EXTERNAL_URL", "RAILWAY_PUBLIC_DOMAIN")
+
+
+def find_cloudflared():
+    """Path of cloudflared: system install, a copy next to main.py, or download it (Linux/Windows)."""
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    machine = platform.machine().lower()
+    arch = "arm64" if machine in ("aarch64", "arm64") else "amd64"
+    if sys.platform.startswith("linux"):
+        asset, local = f"cloudflared-linux-{arch}", "cloudflared"
+    elif sys.platform == "win32":
+        asset, local = f"cloudflared-windows-{arch}.exe", "cloudflared.exe"
+    else:
+        return None
+    local = os.path.join(ROOT, local)
+    if not os.path.isfile(local):
+        print(f"Downloading cloudflared ({asset})...")
+        url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/{asset}"
+        try:
+            urllib.request.urlretrieve(url, local + ".part")
+            os.replace(local + ".part", local)
+        except Exception as e:
+            print(f"Could not download cloudflared: {e}")
+            return None
+    os.chmod(local, os.stat(local).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return local
+
+
+def start_tunnel(port, timeout=60):
+    """Open a free https tunnel to the local web server and return its public URL ('' on failure)."""
+    exe = find_cloudflared()
+    if not exe:
+        return ""
+    log_path = os.path.join(ROOT, "tunnel.log")
+    log = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--protocol", "http2",
+                             "--url", f"http://127.0.0.1:{port}"], stdout=log, stderr=subprocess.STDOUT)
+    atexit.register(lambda: proc.poll() is None and proc.terminate())
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            break
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                m = TUNNEL_RE.search(f.read())
+        except OSError:
+            m = None
+        if m:
+            return m.group(0)
+        time.sleep(1)
+    print(f"Tunnel did not start, see {log_path}")
+    return ""
+
+
+
 # ---- Settings written directly in this file (optional) ----------------------------------------
 # Fill these in if you do not want to use .env or hosting variables. Anything set in the real
 # environment or in .env takes priority over the values here. Leave "" to skip a value.
-TELEGRAM_BOT_TOKEN = "8996708748:AAHP5ae7wKij25MXZ2-agsFD6YwsjBSK9gA"   # from @BotFather, format 123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-WEBAPP_URL = ""           # public https URL of this server, e.g. https://your-domain.example
+TELEGRAM_BOT_TOKEN = ""   # from @BotFather, format 123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+WEBAPP_URL = ""           # leave "" to get an automatic https URL (printed at start); or your own https domain
 TELEGRAM_CONTACT_URL = "https://t.me/Sakin6ix9ine"   # "Buy credits / Chat" buttons
 # -------------------------------------------------------------------------------------------------
 
@@ -121,6 +186,16 @@ def main(argv):
         tok = ask_token(ENV_PATH)
         if tok:
             os.environ["TELEGRAM_BOT_TOKEN"] = tok
+    if ("--check" not in argv and "--no-tunnel" not in argv and os.environ.get("TELEGRAM_BOT_TOKEN")
+            and not any(os.environ.get(v) for v in URL_VARS)):
+        port_no = int(os.environ.get("PORT") or 20000)
+        print("WEBAPP_URL not set: opening a free https tunnel...")
+        url = start_tunnel(port_no)
+        if url:
+            os.environ["WEBAPP_URL"] = url
+            print("=" * 60)
+            print(f"  WEB URL: {url}")
+            print("=" * 60)
     if "--check" in argv:
         for name in PARTS:
             importlib.import_module(name)
