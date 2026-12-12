@@ -37,7 +37,7 @@ BRAND = "MATRIX GLORY BOT"
 # Empty list = no join check.
 REQUIRED_CHANNELS: list = [
      ("@devmatrixcore", "Channel One"),
-     ("@akatsukixzxi", "Channel Two"),
+     ("@team_phantom69", "Channel Two"),
 ]
 
 
@@ -249,11 +249,7 @@ class TelegramBot:
                                              "reply_markup": self._open_keyboard()})
             return
         if missing is None:
-            await self._call("sendMessage", {
-                "chat_id": chat_id, "parse_mode": "HTML",
-                "text": "⚠️ Could not check your channel membership right now. Please try again in a minute.",
-                "reply_markup": {"inline_keyboard": [[{"text": "🔄 Try again", "callback_data": "check_join"}]]}})
-            return
+            missing = get_required_channels()   # cannot verify: still show every join button, access stays closed
         names = "\n".join(f"• <b>{esc(c['title'])}</b>" for c in missing)
         await self._call("sendMessage", {
             "chat_id": chat_id, "parse_mode": "HTML",
