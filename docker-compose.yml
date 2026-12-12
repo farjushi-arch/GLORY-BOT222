@@ -1,0 +1,14 @@
+# VPS:  cp .env.example .env && nano .env && docker compose up -d --build
+services:
+  matrix-bot:
+    build: .
+    container_name: matrix-glory-bot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      MATRIX_HOME: /data
+      PORT: "20000"
+    ports:
+      - "127.0.0.1:20000:20000"   # put Caddy/Nginx in front for https (see deploy/Caddyfile)
+    volumes:
+      - ./data:/data
