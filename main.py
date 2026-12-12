@@ -79,8 +79,22 @@ def _opt(argv, name):
     return None
 
 
+# ---- Settings written directly in this file (optional) ----------------------------------------
+# Fill these in if you do not want to use .env or hosting variables. Anything set in the real
+# environment or in .env takes priority over the values here. Leave "" to skip a value.
+TELEGRAM_BOT_TOKEN = "8996708748:AAHP5ae7wKij25MXZ2-agsFD6YwsjBSK9gA"   # from @BotFather, format 123456789:AAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+WEBAPP_URL = ""           # public https URL of this server, e.g. https://your-domain.example
+TELEGRAM_CONTACT_URL = "https://t.me/Sakin6ix9ine"   # "Buy credits / Chat" buttons
+# -------------------------------------------------------------------------------------------------
+
 ENV_PATH = os.path.join(ROOT, ".env")
 load_env(ENV_PATH)
+for _name, _value in (("TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN), ("WEBAPP_URL", WEBAPP_URL),
+                      ("TELEGRAM_CONTACT_URL", TELEGRAM_CONTACT_URL)):
+    if _value.strip():
+        os.environ.setdefault(_name, _value.strip())
+if TELEGRAM_BOT_TOKEN.strip() and not valid_token(TELEGRAM_BOT_TOKEN):
+    print("WARNING: TELEGRAM_BOT_TOKEN in main.py does not look like a bot token (123456789:AAxxxx...).")
 os.environ.setdefault("MATRIX_HOME", ROOT)
 for sub in ("webapp", "bot", "core", "proto"):
     sys.path.insert(0, os.path.join(ROOT, sub))
