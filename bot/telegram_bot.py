@@ -12,6 +12,8 @@ Environment variables:
   WEBAPP_URL           public HTTPS URL of this server   (required, Telegram only accepts https)
                        falls back to RENDER_EXTERNAL_URL / RAILWAY_PUBLIC_DOMAIN
   TELEGRAM_CONTACT_URL link opened by the "Buy credits / Chat" buttons (optional)
+  TELEGRAM_REQUIRED_CHANNELS  comma separated channels users must join first, e.g. "@one,@two" (optional;
+                       overrides REQUIRED_CHANNELS below). The bot must be an ADMIN of each channel.
 """
 
 import asyncio
@@ -26,6 +28,17 @@ from urllib.parse import parse_qsl
 
 API_BASE = "https://api.telegram.org"
 BRAND = "MATRIX GLORY BOT"
+
+# Channels every user must join before "Open Panel" appears and before the Mini App signs them in.
+# One tuple per channel: (chat, button title[, join link]).
+#   public channel : ("@channel_username", "Channel One")
+#   private channel: (-1001234567890, "Channel Two", "https://t.me/+InviteCode")
+# The bot must be an ADMIN of every channel, otherwise Telegram will not tell it who joined.
+# Empty list = no join check.
+REQUIRED_CHANNELS: list = [
+     ("@devmatrixcore", "Channel One"),
+     ("akatsukixzxi", "Channel Two"),
+]
 
 
 def get_token() -> str:
@@ -102,6 +115,72 @@ def verify_init_data(init_data: str, bot_token: str, max_age: int = 86400,
     return {"user": user, "auth_date": auth_date}
 
 
+def get_required_channels() -> list:
+    """Normalised channel list: [{"chat": ..., "title": str, "url": str}, ...]."""
+    raw = []
+    env = (os.environ.get("TELEGRAM_REQUIRED_CHANNELS") or "").replace(";", ",")
+    if env.strip():
+        raw = [(c.strip(),) for c in env.split(",") if c.strip()]
+    else:
+        raw = list(REQUIRED_CHANNELS)
+    out = []
+    for e in raw:
+        e = (e,) if not isinstance(e, (tuple, list)) else tuple(e)
+        if not e:
+            continue
+        chat = e[0]
+        if isinstance(chat, str):
+            chat = chat.strip()
+            if chat.startswith("https://t.me/") and not chat.startswith("https://t.me/+"):
+                chat = "@" + chat.rsplit("/", 1)[-1]
+            elif chat and not chat.startswith("@") and not chat.lstrip("-").isdigit():
+                chat = "@" + chat
+            if chat.lstrip("-").isdigit():
+                chat = int(chat)
+        title = str(e[1]) if len(e) > 1 and e[1] else str(chat)
+        url = str(e[2]) if len(e) > 2 and e[2] else ""
+        if not url and isinstance(chat, str) and chat.startswith("@"):
+            url = "https://t.me/" + chat[1:]
+        if chat:
+            out.append({"chat": chat, "title": title, "url": url})
+    return out
+
+
+_JOINED = {"creator", "administrator", "member"}
+_MEMBER_CACHE: Dict[int, float] = {}
+_MEMBER_TTL = 60.0
+
+
+async def missing_channels(user_id: int) -> Optional[list]:
+    """Required channels the user has NOT joined.
+    [] = nothing missing (or no channels required); None = could not verify (bot offline, bot not admin...)."""
+    chans = get_required_channels()
+    if not chans:
+        return []
+    bot = _ACTIVE
+    if bot is None:
+        return None
+    now = time.time()
+    if now - _MEMBER_CACHE.get(user_id, 0.0) < _MEMBER_TTL:
+        return []
+    missing = []
+    for ch in chans:
+        try:
+            m = await bot._call("getChatMember", {"chat_id": ch["chat"], "user_id": int(user_id)})
+        except Exception as e:
+            bot.log(f"Join check failed for {ch['chat']}: {e} (is the bot an admin of that channel?)")
+            return None
+        st = (m or {}).get("status")
+        if st in _JOINED or (st == "restricted" and (m or {}).get("is_member")):
+            continue
+        missing.append(ch)
+    if not missing:
+        if len(_MEMBER_CACHE) > 5000:
+            _MEMBER_CACHE.clear()
+        _MEMBER_CACHE[user_id] = now
+    return missing
+
+
 _ACTIVE: Optional["TelegramBot"] = None
 
 
@@ -144,6 +223,50 @@ class TelegramBot:
             {"text": "🚀 Open Panel", "web_app": {"url": self.webapp_url + "/"}},
         ]]}
 
+    def _join_keyboard(self, channels: list) -> dict:
+        rows = [[{"text": f"📢 Join {c['title']}", "url": c["url"]}] for c in channels if c.get("url")]
+        rows.append([{"text": "✅ I have joined", "callback_data": "check_join"}])
+        return {"inline_keyboard": rows}
+
+    async def _send_gated(self, chat_id: int, user_id: int, text: str) -> None:
+        """Send the panel button only when the user joined every required channel."""
+        missing = await missing_channels(int(user_id)) if user_id else None
+        if missing == []:
+            await self._call("sendMessage", {"chat_id": chat_id, "parse_mode": "HTML", "text": text,
+                                             "reply_markup": self._open_keyboard()})
+            return
+        if missing is None:
+            await self._call("sendMessage", {
+                "chat_id": chat_id, "parse_mode": "HTML",
+                "text": "⚠️ Could not check your channel membership right now. Please try again in a minute.",
+                "reply_markup": {"inline_keyboard": [[{"text": "🔄 Try again", "callback_data": "check_join"}]]}})
+            return
+        names = "\n".join(f"• <b>{esc(c['title'])}</b>" for c in missing)
+        await self._call("sendMessage", {
+            "chat_id": chat_id, "parse_mode": "HTML",
+            "text": f"🔒 To use <b>{BRAND}</b> you must join:\n{names}\n\nJoin, then tap <b>I have joined</b>.",
+            "reply_markup": self._join_keyboard(missing)})
+
+    async def _handle_callback(self, cq: dict) -> None:
+        if cq.get("data") != "check_join":
+            return
+        msg = cq.get("message") or {}
+        chat_id = (msg.get("chat") or {}).get("id")
+        user_id = (cq.get("from") or {}).get("id")
+        if chat_id is None or not user_id:
+            return
+        missing = await missing_channels(int(user_id))
+        if missing == []:
+            await self._call("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "✅ Verified"})
+            await self._send_gated(chat_id, user_id, "✅ Verified! Tap the button below to open the control panel.")
+        elif missing is None:
+            await self._call("answerCallbackQuery", {"callback_query_id": cq["id"], "show_alert": True,
+                                                     "text": "Could not verify right now. Try again in a minute."})
+        else:
+            await self._call("answerCallbackQuery", {
+                "callback_query_id": cq["id"], "show_alert": True,
+                "text": "You have not joined: " + ", ".join(c["title"] for c in missing)})
+
     async def _setup(self) -> None:
         me = await self._call("getMe")
         self.username = me.get("username", "")
@@ -158,6 +281,14 @@ class TelegramBot:
         global _ACTIVE
         _ACTIVE = self
         self.log(f"Telegram bot online: @{self.username} -> {self.webapp_url}")
+        for ch in get_required_channels():
+            try:
+                mine = await self._call("getChatMember", {"chat_id": ch["chat"], "user_id": int(me["id"])})
+                ok = mine.get("status") in ("administrator", "creator")
+                self.log(f"Join check channel {ch['chat']}: " + ("bot is admin, OK" if ok else
+                         "WARNING bot is NOT admin, add it as admin or the check will fail"))
+            except Exception as e:
+                self.log(f"Join check channel {ch['chat']}: WARNING {e}")
 
     async def _handle_message(self, msg: dict) -> None:
         chat = msg.get("chat") or {}
@@ -174,17 +305,16 @@ class TelegramBot:
                                                   "text": f"Open me in private chat: https://t.me/{self.username}"})
             return
 
+        uid = (msg.get("from") or {}).get("id")
         if cmd in ("/start", "/panel"):
-            await self._call("sendMessage", {
-                "chat_id": chat_id, "parse_mode": "HTML",
-                "text": f"👋 Welcome <b>{name}</b> to <b>{BRAND}</b>!\nOwner: <b>SAKIN</b>\n\nTap the button below to open the control panel.",
-                "reply_markup": self._open_keyboard()})
+            await self._send_gated(
+                chat_id, uid,
+                f"👋 Welcome <b>{name}</b> to <b>{BRAND}</b>!\nOwner: <b>SAKIN</b>\n\nTap the button below to open the control panel.")
         elif cmd == "/help":
-            await self._call("sendMessage", {
-                "chat_id": chat_id, "parse_mode": "HTML",
-                "text": "1. Tap <b>Open Panel</b> - you are signed in automatically with your Telegram account.\n"
-                        "2. Redeem a coupon for credits.\n3. Enter your Guild ID and start.",
-                "reply_markup": self._open_keyboard()})
+            await self._send_gated(
+                chat_id, uid,
+                "1. Tap <b>Open Panel</b> - you are signed in automatically with your Telegram account.\n"
+                "2. Redeem a coupon for credits.\n3. Enter your Guild ID and start.")
 
     async def run(self) -> None:
         backoff = 2.0
@@ -204,17 +334,20 @@ class TelegramBot:
             while True:
                 try:
                     updates = await self._call(
-                        "getUpdates", {"offset": self._offset, "timeout": 30, "allowed_updates": ["message"]},
+                        "getUpdates", {"offset": self._offset, "timeout": 30, "allowed_updates": ["message", "callback_query"]},
                         timeout=45.0)
                     backoff = 1.0
                     for u in updates or []:
                         self._offset = max(self._offset, int(u["update_id"]) + 1)
                         msg = u.get("message")
-                        if msg:
-                            try:
+                        cq = u.get("callback_query")
+                        try:
+                            if msg:
                                 await self._handle_message(msg)
-                            except Exception as e:
-                                self.log(f"Telegram handler error: {e}")
+                            elif cq:
+                                await self._handle_callback(cq)
+                        except Exception as e:
+                            self.log(f"Telegram handler error: {e}")
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
